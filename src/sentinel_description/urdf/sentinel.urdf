@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  哨兵机器人描述（轻量版）
+
+  用途: 给 Nav2 / pointcloud_to_laserscan 提供 TF，不追求外观。
+  所有关节位姿都来自 SolidWorks 导出的 urdf（A_底盘装配体.urdf），逐个抠出来的，
+  不是估的。区别只有两处:
+    1. 去掉 1120 个零件网格，换成几个基本几何体（省 65 MB，RViz 也不卡）
+    2. base_link 保持为根 —— FAST-LIO 直接发 odom -> base_link，
+       如果这里加 base_footprint 当父节点，base_link 就会有两个父，TF 树会炸
+
+  坐标约定: X 前, Y 左, Z 上。
+  base_link 原点在四轮轴心略上方，离地约 84 mm。
+
+  需要精确外观时用原始导出件:
+  D:\Personal\Desktop\文件\rm哨兵\A-底盘装配体_urdf\
+-->
+<robot name="sentinel">
+
+  <!-- ==================== 车体 ==================== -->
+  <!-- 外形为近似值（四轮外廓 0.307 x 0.307），仅用于显示和碰撞粗判 -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0 0 0.06" rpy="0 0 0"/>
+      <mass value="2.85"/>
+      <inertia ixx="0.0329" ixy="0" ixz="0"
+               iyy="0.0329" iyz="0"
+               izz="0.0428"/>
+    </inertial>
+    <visual>
+      <origin xyz="-0.01 0 0.06" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.30 0.30 0.22"/>
+      </geometry>
+      <material name="chassis_gray">
+        <color rgba="0.45 0.45 0.48 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="-0.01 0 0.06" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.30 0.30 0.22"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- ==================== MID360 ==================== -->
+  <!-- laser_link 原点 = MID360 光学中心。与车身同向: x 前 / y 左 / z 上。
+       FAST-LIO 的 body_to_base_T 和这里必须来自同一次实测。 -->
+  <link name="laser_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.14"/>
+      <inertia ixx="9.46e-05" ixy="0" ixz="0"
+               iyy="9.46e-05" iyz="0"
+               izz="9.07e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.02" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.036" length="0.065"/>
+      </geometry>
+      <material name="lidar_black">
+        <color rgba="0.10 0.10 0.10 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.02" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.036" length="0.065"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_link"/>
+    <origin xyz="0.18219107823 0 0.0479171" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ==================== 四个全向轮 ==================== -->
+  <!-- X 型 45 度排布。轮半径按外廓取 0.072；
+       固件里里程计用的是 63 mm 滚动半径，两者差 14%，实测时以固件为准。 -->
+
+  <link name="wheel_1_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.40"/>
+      <inertia ixx="0.000631" ixy="0" ixz="0"
+               iyy="0.000631" iyz="0"
+               izz="0.001037"/>
+    </inertial>
+    <visual>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+      <material name="wheel_dark"><color rgba="0.12 0.12 0.12 1.0"/></material>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_1_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="wheel_1_link"/>
+    <origin xyz="0.15298005179709456 -0.15350596665480515 -0.012174715984734644"
+            rpy="-1.5707963267948957 1.0130785099705806E-15 -2.3561944901924106"/>
+    <axis xyz="0 0 -1"/>
+    <limit effort="1000" velocity="50"/>
+  </joint>
+
+  <link name="wheel_2_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.40"/>
+      <inertia ixx="0.000631" ixy="0" ixz="0"
+               iyy="0.000631" iyz="0"
+               izz="0.001037"/>
+    </inertial>
+    <visual>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_2_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="wheel_2_link"/>
+    <origin xyz="0.15227294501591399 0.15421307343599666 -0.012174715984734685"
+            rpy="-1.5707963267948957 -8.604228440844973E-16 -0.78539816339745172"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1000" velocity="50"/>
+  </joint>
+
+  <link name="wheel_3_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.40"/>
+      <inertia ixx="0.000631" ixy="0" ixz="0"
+               iyy="0.000631" iyz="0"
+               izz="0.001037"/>
+    </inertial>
+    <visual>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_3_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="wheel_3_link"/>
+    <origin xyz="-0.15403188151249134 0.15350596665480629 -0.012174715984734644"
+            rpy="1.5707963267948961 0 -2.3561944901924177"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1000" velocity="50"/>
+  </joint>
+
+  <link name="wheel_4_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.40"/>
+      <inertia ixx="0.000631" ixy="0" ixz="0"
+               iyy="0.000631" iyz="0"
+               izz="0.001037"/>
+    </inertial>
+    <visual>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+      <material name="wheel_dark"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="0.072" length="0.058"/></geometry>
+    </collision>
+  </link>
+  <joint name="wheel_4_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="wheel_4_link"/>
+    <origin xyz="-0.15332477473131195 -0.15421307343599422 -0.012174715984734685"
+            rpy="1.5707963267948961 4.0245584642661397E-16 -0.78539816339745894"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1000" velocity="50"/>
+  </joint>
+
+</robot>

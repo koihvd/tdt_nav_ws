@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>tdt_smoother</name>
+  <version>0.1.0</version>
+  <description>
+    把 tdt-nav-kit 的 Minimum-Snap 轨迹优化封装成 Nav2 的 smoother 插件。
+    挂在 smoother_server 上, 由行为树的 SmoothPath 动作调用。
+  </description>
+  <maintainer email="noreply@example.com">sentry nav</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>rclcpp_lifecycle</depend>
+  <depend>nav2_core</depend>
+  <depend>nav2_costmap_2d</depend>
+  <depend>nav2_util</depend>
+  <depend>nav_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>tf2_ros</depend>
+  <depend>pluginlib</depend>
+  <depend>tdt_nav</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

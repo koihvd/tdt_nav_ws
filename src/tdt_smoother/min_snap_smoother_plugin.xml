@@ -1,0 +1,9 @@
+<library path="tdt_smoother">
+  <class name="tdt_smoother/MinSnapSmoother"
+         type="tdt_smoother::MinSnapSmoother"
+         base_class_type="nav2_core::Smoother">
+    <description>
+      基于 tdt-nav-kit MinimumSnap 的轨迹平滑器: 方形走廊约束 + 迭代碰撞修复。
+    </description>
+  </class>
+</library>

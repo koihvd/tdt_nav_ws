@@ -1,0 +1,57 @@
+loc_guard:
+  ros__parameters:
+    # 坐标系。改之前先确认 TF 树里真的是这些名字。
+    map_frame: "map"
+    odom_frame: "odom"
+    base_frame: "base_link"
+
+    # 话题
+    scan_topic: "/scan"
+    map_topic: "/map"
+    amcl_pose_topic: "/amcl_pose"
+    status_topic: "/localization/status"
+
+    # 检查频率 (Hz)
+    rate: 5.0
+
+    # 每个激光端点到最近障碍的距离, 超过这个值就记 0 分, 单位米。
+    # 相当于"允许多大的贴墙误差"。0.5 太严, 1.0 比较稳。
+    max_dist: 1.0
+
+    # 吻合度阈值: 低于 score_lost 直接判 LOST, 低于 score_ok 判可疑。
+    # score 是"端点离墙的平均接近度", 位姿对时接近 1.0。
+    #
+    # 合成场地(10x5m 房间)实测标定:
+    #   正确位姿      score 1.000  -> NORMAL
+    #   平移 0.5 m    score 0.880  -> NORMAL
+    #   平移 1.0 m    score 0.755  -> NORMAL
+    #   平移 2.0 m    score 0.689  -> NORMAL   <-- 注意: 平移几乎测不出来
+    #   朝向 0.3 rad  score 0.735  -> NORMAL
+    #   朝向 0.6 rad  score 0.503  -> DEGRADED
+    #   朝向 1.2 rad  score 0.305  -> LOST
+    #
+    # 结论: score 对"转歪了"敏感, 对"平移错了"很迟钝。
+    # 真实场地更大更空, 平移的区分度只会更差。
+    # 所以别指望 score 抓镜像跳变, 那个靠 jump。
+    # 上场前必须用真实场地重新标一次。
+    score_lost: 0.35
+    score_ok: 0.55
+
+    # 位姿跳变阈值 (米)。map 增量与 odom 增量的残差。
+    # 这是抓"对称场地跳到镜像位"的主力指标。
+    jump_lost: 0.80
+    jump_warn: 0.30
+
+    # /amcl_pose 的位置标准差阈值 (米)
+    cov_warn: 0.25
+
+    # 一帧至少要有多少条有效激光束才做判断, 太少说明视野太空, 不判
+    min_valid_beams: 30
+
+    # 激光超时 (秒), 超时直接判 LOST
+    scan_timeout: 1.0
+
+    # 迟滞: 连续多少帧异常才降级 / 才判 LOST, 连续多少帧正常才恢复
+    bad_to_degrade: 2
+    bad_to_lost: 4
+    good_to_recover: 10

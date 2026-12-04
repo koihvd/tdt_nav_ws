@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>sentinel_bridge</name>
+  <version>0.1.0</version>
+  <description>
+    底盘桥: ROS 2 的 /cmd_vel 与 STM32 之间的 Seasky 协议转换。
+    协议与 WDU-Y-Crane-Sentry 固件对齐 (22 字节下行 / 34 字节上行)。
+  </description>
+  <maintainer email="noreply@example.com">sentry nav</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>rclcpp</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>sentinel_interfaces</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

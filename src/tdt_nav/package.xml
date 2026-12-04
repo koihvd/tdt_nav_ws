@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>tdt_nav</name>
+  <version>0.1.0</version>
+  <description>
+    tdt-nav-kit 的 ROS 2 库封装: 二维栅格 A*、动力学 A*、Minimum-Snap 轨迹优化与方形走廊。
+    原工程 https://github.com/SnifferCaptain/tdt-nav-kit (作者 SnifferCaptain, Nathongc)。
+    本包只做了库化改造和若干 bug 修复, 算法本身未改动。
+  </description>
+  <maintainer email="noreply@example.com">sentry nav</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>eigen</depend>
+  <depend>osqp</depend>
+  <depend>osqp_eigen</depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

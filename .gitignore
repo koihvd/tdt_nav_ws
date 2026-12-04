@@ -1,0 +1,16 @@
+# 构建产物
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+*.swp
+*~

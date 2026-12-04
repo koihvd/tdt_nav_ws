@@ -1,0 +1,38 @@
+chassis_bridge:
+  ros__parameters:
+    # 串口。Linux 下 STM32 的 USB CDC 一般是 /dev/ttyACM0，换个口就变 ACM1。
+    # 用 `ls /dev/ttyACM*` 确认；也可以用 udev 规则固定成 /dev/sentry_base。
+    device: "/dev/ttyACM0"
+
+    # USB CDC 会忽略波特率，但 termios 必须设一个，保持默认即可。
+    baud: 115200
+
+    # 下行发送频率。固件侧 100 ms 收不到合法帧就清零速度，所以必须持续发。
+    # 50 Hz 留了足够余量。
+    send_rate: 50.0
+
+    # /cmd_vel 超时。超过这个时间没新指令就发零，防止遥控器松手后车继续跑。
+    cmd_timeout: 0.3
+
+    # 真机上必须 false。true 时只把帧打到日志，不开串口，用来核对协议。
+    dry_run: false
+
+    # 启动时是否直接允许输出。true 适合直接开跑；
+    # 想在台架上先测通信、确认不飞车，就设 false 再手动调 /base/enable。
+    auto_enable: true
+
+    # 限幅，与固件的 ROS_CHASSIS_MAX_* 保持一致
+    max_vx: 2.0
+    max_vy: 2.0
+    max_wz: 4.0
+
+    # 轴向符号。同时作用于下发指令和上报速度，保证 ROS 侧收发一致。
+    # 实测哪个轴反了，就把对应的改成 -1.0，不用改固件。
+    #
+    # 2026-12-04 实测：键盘 a（左移）车往右走 -> vy 反了
+    #   固件文档写的是 REP-103（vy 左正），实际表现相反。
+    sign_vx: 1.0
+    sign_vy: -1.0
+    sign_wz: 1.0
+
+    state_topic: "/chassis/state"

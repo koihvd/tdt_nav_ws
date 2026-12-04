@@ -1,0 +1,83 @@
+# AMCL 参数（哨兵用）
+#
+# 两个关键取舍：
+#   1. robot_model_type 用 OmniMotionModel —— 四轮全向底盘，能横移
+#   2. recovery_alpha_slow/fast = 0.0，关掉自动重定位，改用显式重定位
+#
+# 关于第 2 条（踩过坑，记下来）：
+#   原先设成 0.0 想防止"在对称场地跳到对面半场"。实际用下来代价太大：
+#   AMCL 一旦发散就永远回不来，只能手动重定位。
+#   现在用默认值，防误跳交给 loc_guard 的跳变检测 —— 真跳了会有米级位姿突变。
+#
+#   更根本的问题是地图：实测"错误位姿"能拿到 0.85 分，"正确位姿"反而只有
+#   0.77 分。地图只建了一半、中间还有噪声，特征太少，score 无法判别对错。
+#   要真正解决只能把场地建全。
+
+amcl:
+  ros__parameters:
+    use_sim_time: false
+
+    # ---- 坐标系 ----
+    global_frame_id: "map"
+    odom_frame_id: "odom"
+    base_frame_id: "base_link"
+    tf_broadcast: true
+    transform_tolerance: 1.0
+
+    # ---- 运动模型 ----
+    robot_model_type: "nav2_amcl::OmniMotionModel"
+    alpha1: 0.2
+    alpha2: 0.2
+    alpha3: 0.2
+    alpha4: 0.2
+    alpha5: 0.2
+
+    # ---- 激光模型 ----
+    scan_topic: /scan
+    laser_model_type: "likelihood_field"
+    laser_max_range: 12.0
+    laser_min_range: 0.15
+    laser_likelihood_max_dist: 2.0
+    max_beams: 60          # 降采样，省 CPU；精度够用
+    do_beamskip: false
+    beam_skip_distance: 0.5
+    beam_skip_threshold: 0.3
+    beam_skip_error_threshold: 0.9
+    z_hit: 0.5
+    z_short: 0.05
+    z_max: 0.05
+    z_rand: 0.5
+    sigma_hit: 0.2
+    lambda_short: 0.1
+
+    # ---- 粒子滤波 ----
+    min_particles: 500
+    max_particles: 2000
+    pf_err: 0.05
+    pf_z: 0.99
+    resample_interval: 1
+    update_min_d: 0.05
+    update_min_a: 0.05
+    save_pose_rate: 0.5
+
+    # ---- 恢复机制：关掉 ----
+    # 2026-12-04 两次实测结论：
+    #   设 0.0  -> 发散后回不来（问题）
+    #   设 0.001/0.1 -> 地图稀疏时似然长期偏低，粒子不断被随机注入，
+    #                   位姿每秒跳一米，根本定不住（问题更大）
+    #
+    #   正确做法：关掉自动恢复，用显式手段重定位 ——
+    #     a) goal_gui 右键点正确位置（日常用这个，最快最准）
+    #     b) ros2 service call /reinitialize_global_localization std_srvs/srv/Empty
+    #        （彻底不知道在哪时用；实测在 alpha=0 下依然有效）
+    #   自动恢复留给地图建全之后再说。
+    recovery_alpha_slow: 0.0
+    recovery_alpha_fast: 0.0
+
+    # ---- 启动就给位姿，不让它自己找 ----
+    set_initial_pose: true
+    initial_pose:
+      x: 0.0
+      y: 0.0
+      z: 0.0
+      yaw: 0.0
