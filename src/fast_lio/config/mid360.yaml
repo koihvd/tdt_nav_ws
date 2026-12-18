@@ -35,12 +35,23 @@
             extrinsic_R: [ 1., 0., 0.,
                             0., 1., 0.,
                             0., 0., 1.]
-            # body(IMU) -> base_link，来自 sentinel_description 的实测外参换算。
-            # 实机更改雷达安装位置后，必须与 URDF 同步重新标定。
-            body_to_base_T: [ -0.19486250, -0.02070604, -0.01832660 ]
-            body_to_base_R: [ 1., 0., 0.,
-                              0., 1., 0.,
-                              0., 0., 1.]
+            # body(IMU) 到 gimbal_yaw_link 的固定变换。
+            # 这里是按当前轻量 URDF 和 MID360 标称 extrinsic 推导的候选值，
+            # 不是实车标定值：T_body_gimbal = extrinsic_T - T_gimbal_laser。
+            # 当前 URDF 的 gimbal_yaw_link -> laser_link = (0, -0.048785451649317, 0.409451449682230)。
+            #
+            # ⚠ MID360 是倒装的（透光罩朝下），body 姿态带 180° roll。
+            #   换算到云台系的偏移量必须先在 body 系里表达：
+            #   倒装是绕 X 转 180°，y/z 取反，x 不变。
+            #   直接用 (-0.011, +0.0255, -0.3653) 的话，FAST-LIO 里
+            #   p_offset = q_ob * T 会把 180° 一起乘进去，云台被抬到雷达上方
+            #   0.365 m —— 实测 base_link 比真实位置高 0.75 m，2D 切片因此切在
+            #   离地 0.9~1.4 m 的空中，障碍几乎扫不到。
+            #   取反后地面回到 base_link 的 -0.113 m（轮半径 0.072 + 轴心 0.041）。
+            body_to_gimbal_T: [ -0.011, -0.025495451649317, 0.365331449682230 ]
+            body_to_gimbal_R: [ 1., 0., 0.,
+                                0., 1., 0.,
+                                0., 0., 1.]
 
         publish:
             path_en: false                # true: publish Path

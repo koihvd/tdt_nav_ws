@@ -49,6 +49,8 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 #include "IMU_Processing.hpp"
+#include <geometry_msgs/msg/pose_stamped.hpp>
+#include <geometry_msgs/msg/quaternion.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <nav_msgs/msg/path.hpp>
 #include <visualization_msgs/msg/marker.hpp>
@@ -60,9 +62,6 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <std_srvs/srv/trigger.hpp>
-#include <tf2_ros/transform_broadcaster.h>
-#include <geometry_msgs/msg/transform_stamped.hpp>
-#include <geometry_msgs/msg/vector3.hpp>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #include "preprocess.h"
 #include <ikd-Tree/ikd_Tree.h>
@@ -132,9 +131,9 @@ V3D euler_cur;
 V3D position_last(Zero3d);
 V3D Lidar_T_wrt_IMU(Zero3d);
 M3D Lidar_R_wrt_IMU(Eye3d);
-V3D body_to_base_T(Zero3d);
-M3D body_to_base_R(Eye3d);
-Eigen::Quaterniond body_to_base_q(Eigen::Quaterniond::Identity());
+V3D body_to_gimbal_T(Zero3d);
+M3D body_to_gimbal_R(Eye3d);
+Eigen::Quaterniond body_to_gimbal_q(Eigen::Quaterniond::Identity());
 
 /*** EKF inputs and output ***/
 MeasureGroup Measures;
@@ -146,18 +145,15 @@ nav_msgs::msg::Path path;
 nav_msgs::msg::Odometry odomAftMapped;
 geometry_msgs::msg::Quaternion geoQuat;
 geometry_msgs::msg::PoseStamped msg_body_pose;
-V3D pos_offset(Zero3d);  // ← 新增：body→base_link 位置补偿量
+V3D pos_offset(Zero3d);  // body -> gimbal_yaw_link 位置补偿量
 
 shared_ptr<Preprocess> p_pre(new Preprocess());
 shared_ptr<ImuProcess> p_imu(new ImuProcess());
-// ===== Robot frame naming for MID360 =====
-// IMU gravity alignment in IMU_init() ensures odom is level.
-// The configured body -> base_link transform is composed with FAST-LIO pose.
-// Odometry and dynamic TF are published directly as odom -> base_link.
-// No external tf_node is needed.
+// FAST-LIO 只估计 MID360 的 IMU body。这里把 body 位姿换算到云台坐标系后发布，
+// 再由 gimbal_tf_adapter 结合云台相对角换算成底盘位姿。FAST-LIO 不发布任何 TF。
 std::string world_frame_id = "odom";
 std::string body_frame_id = "body";
-std::string base_frame_id = "base_link";
+std::string gimbal_frame_id = "gimbal_yaw_link";
 void SigHandle(int sig)
 {
     flg_exit = true;
@@ -640,10 +636,10 @@ void set_posestamp(T & out)
 
 }
 
-void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped, std::unique_ptr<tf2_ros::TransformBroadcaster> & tf_br)
+void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped)
 {
     odomAftMapped.header.frame_id = world_frame_id;
-    odomAftMapped.child_frame_id = base_frame_id;
+    odomAftMapped.child_frame_id = gimbal_frame_id;
     odomAftMapped.header.stamp = get_ros_time(lidar_end_time);
     set_posestamp(odomAftMapped.pose);
 
@@ -657,19 +653,19 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
         angular_velocity_body -= state_point.bg;
     }
 
-    const V3D base_velocity_world =
-        state_point.vel + state_point.rot * angular_velocity_body.cross(body_to_base_T);
-    const V3D base_velocity =
-        body_to_base_R.transpose() * state_point.rot.toRotationMatrix().transpose() * base_velocity_world;
-    const V3D base_angular_velocity =
-        body_to_base_R.transpose() * angular_velocity_body;
+    const V3D gimbal_velocity_world =
+        state_point.vel + state_point.rot * angular_velocity_body.cross(body_to_gimbal_T);
+    const V3D gimbal_velocity =
+        body_to_gimbal_R.transpose() * state_point.rot.toRotationMatrix().transpose() * gimbal_velocity_world;
+    const V3D gimbal_angular_velocity =
+        body_to_gimbal_R.transpose() * angular_velocity_body;
 
-    odomAftMapped.twist.twist.linear.x = base_velocity(0);
-    odomAftMapped.twist.twist.linear.y = base_velocity(1);
-    odomAftMapped.twist.twist.linear.z = base_velocity(2);
-    odomAftMapped.twist.twist.angular.x = base_angular_velocity(0);
-    odomAftMapped.twist.twist.angular.y = base_angular_velocity(1);
-    odomAftMapped.twist.twist.angular.z = base_angular_velocity(2);
+    odomAftMapped.twist.twist.linear.x = gimbal_velocity(0);
+    odomAftMapped.twist.twist.linear.y = gimbal_velocity(1);
+    odomAftMapped.twist.twist.linear.z = gimbal_velocity(2);
+    odomAftMapped.twist.twist.angular.x = gimbal_angular_velocity(0);
+    odomAftMapped.twist.twist.angular.y = gimbal_angular_velocity(1);
+    odomAftMapped.twist.twist.angular.z = gimbal_angular_velocity(2);
 
     auto P = kf.get_P();
     for (int i = 0; i < 6; i ++)
@@ -683,19 +679,6 @@ void publish_odometry(const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPt
         odomAftMapped.pose.covariance[i*6 + 5] = P(k, 2);
     }
     pubOdomAftMapped->publish(odomAftMapped);
-
-    geometry_msgs::msg::TransformStamped trans;
-    trans.header.frame_id = world_frame_id;
-    trans.header.stamp = odomAftMapped.header.stamp;
-    trans.child_frame_id = base_frame_id;
-    trans.transform.translation.x = odomAftMapped.pose.pose.position.x;
-    trans.transform.translation.y = odomAftMapped.pose.pose.position.y;
-    trans.transform.translation.z = odomAftMapped.pose.pose.position.z;
-    trans.transform.rotation.w = odomAftMapped.pose.pose.orientation.w;
-    trans.transform.rotation.x = odomAftMapped.pose.pose.orientation.x;
-    trans.transform.rotation.y = odomAftMapped.pose.pose.orientation.y;
-    trans.transform.rotation.z = odomAftMapped.pose.pose.orientation.z;
-    tf_br->sendTransform(trans);
 }
 
 void publish_path(rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath)
@@ -869,8 +852,8 @@ public:
         this->declare_parameter<bool>("feature_extract_enable", false);
         this->declare_parameter<bool>("runtime_pos_log_enable", false);
         this->declare_parameter<bool>("mapping.extrinsic_est_en", true);
-        this->declare_parameter<vector<double>>("mapping.body_to_base_T", vector<double>{0.0, 0.0, 0.0});
-        this->declare_parameter<vector<double>>("mapping.body_to_base_R", vector<double>{
+        this->declare_parameter<vector<double>>("mapping.body_to_gimbal_T", vector<double>{0.0, 0.0, 0.0});
+        this->declare_parameter<vector<double>>("mapping.body_to_gimbal_R", vector<double>{
             1.0, 0.0, 0.0,
             0.0, 1.0, 0.0,
             0.0, 0.0, 1.0});
@@ -910,36 +893,36 @@ public:
         this->get_parameter_or<bool>("feature_extract_enable", p_pre->feature_enabled, false);
         this->get_parameter_or<bool>("runtime_pos_log_enable", runtime_pos_log, 0);
         this->get_parameter_or<bool>("mapping.extrinsic_est_en", extrinsic_est_en, true);
-        vector<double> body_to_base_T_param;
-        vector<double> body_to_base_R_param;
-        this->get_parameter("mapping.body_to_base_T", body_to_base_T_param);
-        this->get_parameter("mapping.body_to_base_R", body_to_base_R_param);
+        vector<double> body_to_gimbal_T_param;
+        vector<double> body_to_gimbal_R_param;
+        this->get_parameter("mapping.body_to_gimbal_T", body_to_gimbal_T_param);
+        this->get_parameter("mapping.body_to_gimbal_R", body_to_gimbal_R_param);
         this->get_parameter_or<bool>("pcd_save.pcd_save_en", pcd_save_en, false);
         this->get_parameter_or<int>("pcd_save.interval", pcd_save_interval, -1);
         this->get_parameter_or<vector<double>>("mapping.extrinsic_T", extrinT, vector<double>());
         this->get_parameter_or<vector<double>>("mapping.extrinsic_R", extrinR, vector<double>());
 
-        if (body_to_base_T_param.size() != 3 || body_to_base_R_param.size() != 9)
+        if (body_to_gimbal_T_param.size() != 3 || body_to_gimbal_R_param.size() != 9)
         {
-            throw std::runtime_error("mapping.body_to_base_T/R parameter size is invalid");
+            throw std::runtime_error("mapping.body_to_gimbal_T/R parameter size is invalid");
         }
-        body_to_base_T << body_to_base_T_param[0], body_to_base_T_param[1], body_to_base_T_param[2];
-        body_to_base_R << body_to_base_R_param[0], body_to_base_R_param[1], body_to_base_R_param[2],
-                          body_to_base_R_param[3], body_to_base_R_param[4], body_to_base_R_param[5],
-                          body_to_base_R_param[6], body_to_base_R_param[7], body_to_base_R_param[8];
-        const M3D rotation_error = body_to_base_R.transpose() * body_to_base_R - Eye3d;
-        if (!body_to_base_T.allFinite() || !body_to_base_R.allFinite() ||
-            std::abs(body_to_base_R.determinant() - 1.0) > 1e-3 ||
+        body_to_gimbal_T << body_to_gimbal_T_param[0], body_to_gimbal_T_param[1], body_to_gimbal_T_param[2];
+        body_to_gimbal_R << body_to_gimbal_R_param[0], body_to_gimbal_R_param[1], body_to_gimbal_R_param[2],
+                          body_to_gimbal_R_param[3], body_to_gimbal_R_param[4], body_to_gimbal_R_param[5],
+                          body_to_gimbal_R_param[6], body_to_gimbal_R_param[7], body_to_gimbal_R_param[8];
+        const M3D rotation_error = body_to_gimbal_R.transpose() * body_to_gimbal_R - Eye3d;
+        if (!body_to_gimbal_T.allFinite() || !body_to_gimbal_R.allFinite() ||
+            std::abs(body_to_gimbal_R.determinant() - 1.0) > 1e-3 ||
             rotation_error.norm() > 1e-3)
         {
-            throw std::runtime_error("mapping.body_to_base_T/R is not a valid rigid transform");
+            throw std::runtime_error("mapping.body_to_gimbal_T/R is not a valid rigid transform");
         }
-        body_to_base_q = Eigen::Quaterniond(body_to_base_R);
-        body_to_base_q.normalize();
+        body_to_gimbal_q = Eigen::Quaterniond(body_to_gimbal_R);
+        body_to_gimbal_q.normalize();
 
         RCLCPP_INFO(this->get_logger(),
-                    "body_to_base_T = [%.6f, %.6f, %.6f]",
-                    body_to_base_T(0), body_to_base_T(1), body_to_base_T(2));
+                    "body_to_gimbal_T = [%.6f, %.6f, %.6f]",
+                    body_to_gimbal_T(0), body_to_gimbal_T(1), body_to_gimbal_T(2));
         RCLCPP_INFO(this->get_logger(), "p_pre->lidar_type %d", p_pre->lidar_type);
 
         path.header.stamp = this->get_clock()->now();
@@ -1001,9 +984,8 @@ public:
         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);
         pubLaserCloudMap_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/Laser_map", 20);
-        pubOdomAftMapped_ = this->create_publisher<nav_msgs::msg::Odometry>("/Odometry", 20);
+        pubOdomAftMapped_ = this->create_publisher<nav_msgs::msg::Odometry>("/Odometry_gimbal", 20);
         pubPath_ = this->create_publisher<nav_msgs::msg::Path>("/path", 20);
-        tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
         //------------------------------------------------------------------------------------------------------
         auto period_ms = std::chrono::milliseconds(static_cast<int64_t>(1000.0 / 100.0));
@@ -1127,30 +1109,30 @@ private:
             geoQuat.y = state_point.rot.coeffs()[1];
             geoQuat.z = state_point.rot.coeffs()[2];
             geoQuat.w = state_point.rot.coeffs()[3];
-            // === body → base_link 坐标变换 ===
+            // === body -> gimbal_yaw_link 坐标变换 ===
             {
                 Eigen::Quaterniond q_ob(
                     state_point.rot.coeffs()[3],  // w
                     state_point.rot.coeffs()[0],  // x
                     state_point.rot.coeffs()[1],  // y
                     state_point.rot.coeffs()[2]); // z
-                Eigen::Quaterniond q_odom_base = q_ob * body_to_base_q;
-                q_odom_base.normalize();
+                Eigen::Quaterniond q_odom_gimbal = q_ob * body_to_gimbal_q;
+                q_odom_gimbal.normalize();
 
-                geoQuat.x = q_odom_base.x();
-                geoQuat.y = q_odom_base.y();
-                geoQuat.z = q_odom_base.z();
-                geoQuat.w = q_odom_base.w();
+                geoQuat.x = q_odom_gimbal.x();
+                geoQuat.y = q_odom_gimbal.y();
+                geoQuat.z = q_odom_gimbal.z();
+                geoQuat.w = q_odom_gimbal.w();
 
-                // p_offset = R_odom_body * t_body_base
-                Eigen::Vector3d p_off = q_ob * body_to_base_T;
+                // p_offset = R_odom_body * t_body_gimbal
+                Eigen::Vector3d p_off = q_ob * body_to_gimbal_T;
                 pos_offset = V3D(p_off(0), p_off(1), p_off(2));
             }
 
             double t_update_end = omp_get_wtime();
 
             /******* Publish odometry *******/
-            publish_odometry(pubOdomAftMapped_, tf_broadcaster_);
+            publish_odometry(pubOdomAftMapped_);
 
             /*** add the feature points to map kdtree ***/
             t3 = omp_get_wtime();
@@ -1228,7 +1210,6 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl_pc_;
     rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox_;
 
-    std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
     rclcpp::TimerBase::SharedPtr timer_;
     rclcpp::TimerBase::SharedPtr map_pub_timer_;
     rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr map_save_srv_;

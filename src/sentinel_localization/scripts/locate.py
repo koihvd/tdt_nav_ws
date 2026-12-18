@@ -103,6 +103,21 @@ def get_scan(timeout=8.0):
 # ---------------------------------------------------------------- 匹配
 
 
+def _hit_or_zero(m, X, Y):
+    """把一批世界坐标点查障碍图，返回 float32 的 0/1 数组。
+
+    **地图外的点算未命中**（返回 0），不能 np.clip 到边界格——
+    否则当地图边界恰好是障碍时，任何把光束甩出地图的位姿都会被
+    全部判为"命中"，刷出 1.000 的假满分（2026-12-13 排查到）。
+    """
+    fi = ((X - m.ox) / m.res).astype(np.int32)
+    fj = ((m.H - 1) - (Y - m.oy) / m.res).astype(np.int32)
+    inside = (fi >= 0) & (fi < m.W) & (fj >= 0) & (fj < m.H)
+    ii = np.clip(fi, 0, m.W - 1)
+    jj = np.clip(fj, 0, m.H - 1)
+    return np.where(inside, m.hit[jj, ii], False).astype(np.float32)
+
+
 def nms_candidates(m, r, ang, top_k, sep):
     """粗搜 -> 非极大值抑制 -> 取前 top_k 个互相隔开的候选。"""
     xc = np.arange(m.ox + 0.3, m.ox + m.W * m.res - 0.3, 0.25)
@@ -116,11 +131,7 @@ def nms_candidates(m, r, ang, top_k, sep):
         ca, sa = np.cos(a), np.sin(a)
         acc = np.zeros(XC.shape, dtype=np.float32)
         for k in range(len(r)):
-            i = ((XC + r[k] * ca[k] - m.ox) / m.res).astype(np.int32)
-            j = ((m.H - 1) - (YC + r[k] * sa[k] - m.oy) / m.res).astype(np.int32)
-            np.clip(i, 0, m.W - 1, out=i)
-            np.clip(j, 0, m.H - 1, out=j)
-            acc += m.hit[j, i]
+            acc += _hit_or_zero(m, XC + r[k] * ca[k], YC + r[k] * sa[k])
         acc /= len(r)
         idx = np.argsort(acc, axis=None)[::-1][:200]
         for f in idx:
@@ -149,11 +160,7 @@ def refine(m, r, ang, cand, span_xy=0.6, step=0.05, span_yaw=0.2, step_yaw=0.025
         ca, sa = np.cos(a), np.sin(a)
         acc = np.zeros(XS.shape, dtype=np.float32)
         for k in range(len(r)):
-            i = ((XS + r[k] * ca[k] - m.ox) / m.res).astype(np.int32)
-            j = ((m.H - 1) - (YS + r[k] * sa[k] - m.oy) / m.res).astype(np.int32)
-            np.clip(i, 0, m.W - 1, out=i)
-            np.clip(j, 0, m.H - 1, out=j)
-            acc += m.hit[j, i]
+            acc += _hit_or_zero(m, XS + r[k] * ca[k], YS + r[k] * sa[k])
         acc /= len(r)
         f = int(np.argmax(acc))
         score = float(acc.flat[f])
@@ -215,10 +222,14 @@ def main():
     if len(r) < 10:
         print('有效激光太少（%d 条），周围太空旷或者雷达有问题' % len(r))
         return 1
+    if len(r) < 50:
+        print('⚠ 有效激光只有 %d 条（正常 500+）。这种"贴脸短扫描"会让多个位姿'
+              '并列满分，定位结果不可信。' % len(r))
     keep = np.linspace(0, len(r) - 1, min(args.beams, len(r))).astype(int)
     r, ang = r[keep], ang[keep]
 
-    print('地图 %dx%d @ %.3f m,  用 %d 条光束' % (m.W, m.H, m.res, len(r)))
+    print('地图 %dx%d @ %.3f m,  用 %d 条光束，中位距离 %.2f m'
+          % (m.W, m.H, m.res, len(r), float(np.median(r))))
     print()
 
     t0 = time.time()
@@ -249,7 +260,9 @@ def main():
         print('✓ 唯一解: 领先第二名 %.3f' % gap)
 
     if args.apply:
-        if b[0] < args.min_score:
+        if len(r) < 50:
+            print('✗ 有效激光只有 %d 条，拒绝写入 AMCL（这种扫描会给出假解）' % len(r))
+        elif b[0] < args.min_score:
             print('✗ 最高分 %.3f 低于阈值 %.2f，不写入 AMCL' % (b[0], args.min_score))
         elif ambiguity:
             print('✗ 有歧义，拒绝写入 AMCL（写进去也会漂）')

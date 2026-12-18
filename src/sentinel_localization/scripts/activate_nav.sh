@@ -20,9 +20,15 @@ if [ -f /opt/ros/humble/setup.bash ]; then
   # shellcheck disable=SC1091
   source /opt/ros/humble/setup.bash
 fi
-if [ -f /home/cat/tdt_nav_ws/install/setup.bash ]; then
+
+# 从脚本自身位置推 overlay：<install>/<pkg>/lib/<pkg>/activate_nav
+# 往上三级就是 <install>，避免写死某个工作区路径（以前写死的是旧栈
+# ~/tdt_nav_ws，换工作区后 source 的是别的东西）。
+_self_dir="$(cd "$(dirname "$0")" && pwd)"
+_overlay="$(cd "$_self_dir/../../.." && pwd)/setup.bash"
+if [ -f "$_overlay" ]; then
   # shellcheck disable=SC1091
-  source /home/cat/tdt_nav_ws/install/setup.bash
+  source "$_overlay"
 fi
 
 # 顺序有讲究：map_server 必须在 amcl 之前 active，否则 AMCL 拿不到地图。
@@ -42,19 +48,23 @@ for n in $NODES; do
     continue
   fi
 
-  # 最多 60 秒把它推到 active
-  for _ in $(seq 1 60); do
+  # 最多 120 秒把它推到 active
+  for _ in $(seq 1 120); do
     s=$(ros2 lifecycle get "/$n" 2>/dev/null)
+    # 注意：不能用 *active* 通配，"inactive [2]" 里也含 "active"，
+    # 会把没激活的节点当成已激活直接跳过。只能按前缀精确匹配。
     case "$s" in
-      *active*)
+      active*)
         echo "[activate_nav] /$n 已 active"
         break
         ;;
-      *inactive*)
+      inactive*)
         ros2 lifecycle set "/$n" activate >/dev/null 2>&1
+        sleep 1
         ;;
-      *unconfigured*)
+      unconfigured*)
         ros2 lifecycle set "/$n" configure >/dev/null 2>&1
+        sleep 1
         ;;
       *)
         sleep 1
@@ -64,7 +74,7 @@ for n in $NODES; do
 
   s=$(ros2 lifecycle get "/$n" 2>/dev/null)
   case "$s" in
-    *active*) : ;;
+    active*) : ;;
     *) echo "[activate_nav] /$n 仍是：$s" ;;
   esac
 done

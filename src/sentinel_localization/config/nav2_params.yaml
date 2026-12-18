@@ -3,6 +3,8 @@
 # 说明:
 #   - AMCL 和 map_server 不在这里，它们是 sentinel_localization 自己的 launch 起的，
 #     参数在 amcl_params.yaml。本文件只配 Nav2 的导航栈。
+#   - 局部控制器：FollowPath 挂的是 nav2_mppi_controller（Omni 模型，2026-12-13 从 DWB 换过来试）。
+#     原 DWB 参数整段保留在同文件的 `DWB:` 条目里，把行为树的 controller_id 改成 "DWB" 即可切回。
 #   - smoother 用的是 tdt_smoother/MinSnapSmoother（我们自己的插件）。
 #   - 机器人半径按 0.28 算（车体 0.53 x 0.30 的外接半径），比之前的 0.17 保守。
 
@@ -21,7 +23,8 @@ bt_navigator:
     global_frame: map
     robot_base_frame: base_link
     odom_topic: /Odometry
-    # 换成 3 Hz 重规划的行为树。默认是 1 Hz，动态障碍反应太慢。
+    # 换成 3 Hz 重规划的行为树。navigation.launch.py 会按当前安装目录重写此路径，
+    # 这里的值只是脱离本 launch 直接加载 YAML 时的兼容 fallback。
     default_nav_to_pose_bt_xml: "/home/cat/tdt_nav_ws/install/sentinel_localization/share/sentinel_localization/behavior_trees/navigate_replan_fast.xml"
     bt_loop_duration: 10
     default_server_timeout: 20
@@ -76,33 +79,119 @@ controller_server:
   ros__parameters:
     use_sim_time: false
     controller_frequency: 20.0
+    # MPPI 用"当前速度"做初始状态（DWB 基本不用）。controller_server 的默认话题是 "odom"，
+    # 而我们的里程计是 /Odometry —— 不配这里，控制器会一直以为车是静止的，输出一顿一顿。
+    odom_topic: /Odometry
+    odom_duration: 0.1
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.001
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
     progress_checker_plugins: ["progress_checker"]
     goal_checker_plugins: ["general_goal_checker"]
-    controller_plugins: ["FollowPath"]
+    # FollowPath = 当前生效的 MPPI；DWB 同时加载但不使用，只为"改一行就能切回"。
+    controller_plugins: ["FollowPath", "DWB"]
 
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
-      required_movement_radius: 0.5
-      movement_time_allowance: 10.0
+      # mode 2 下转弯靠云台带、很慢，0.5 m/10 s 容易被误判卡住触发恢复行为。
+      required_movement_radius: 0.2
+      movement_time_allowance: 15.0
 
     general_goal_checker:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
       xy_goal_tolerance: 0.25
-      yaw_goal_tolerance: 0.30
+      # mode 2（底盘跟随云台）下 wz 被固件清零，车头转不动。
+      # 朝向误差永远压不到 0.30，放宽到"等于不管朝向"，否则到点后任务永远不结束。
+      yaw_goal_tolerance: 3.15
 
+    # ---------------- 当前局部控制器: MPPI ----------------
+    # 采样式 MPC：每周期采样 batch_size 条控制序列，按 critics 加权选最优，
+    # 直接吃局部代价地图（CostCritic）。比 DWB"每周期独立选一对速度"更连续。
     FollowPath:
+      plugin: "nav2_mppi_controller::MPPIController"
+      # mode 2 下底盘能横移、不能自转，所以必须 Omni 模型 + wz 锁 0。
+      motion_model: "Omni"
+      # 采样规模：板子上先按这组跑。压不住（P99 > 控制周期）就按
+      # batch_size 1000 -> 500、time_steps 40 -> 32 的顺序降，model_dt 不动。
+      batch_size: 1000
+      time_steps: 40
+      model_dt: 0.05
+      # 2026-12-15: Vx_max 调到 2.4 后实际只有 0.5 m/s → 瓶颈在采样标准差。
+      # vx_std/vy_std 默认 0.2，采样的速度只能在上一拍附近 ±0.2 摆动，
+      # 最优控制被压在 0.5 m/s 左右。提到 0.8/0.5，并让优化器多迭代一次。
+      vx_std: 0.8
+      vy_std: 0.5
+      iteration_count: 2
+      # 速度约束（2026-12-13 提速）：直行 1.2，横移降到 0.8。
+      # 注意 MPPI 没有 DWB 的 max_speed_xy，只有每轴的盒子约束，
+      # 所以斜向合成速度 = sqrt(1.2^2 + 0.8^2) = 1.44 m/s，
+      # 直行 1.2 是它唯一"真正被卡住"的方向。把 vy_max 压到 0.8 是故意的：
+      # 既让直行变快，又不让斜向冲到 1.7（1.2/1.2 时会是 sqrt2*1.2）。
+      # 2026-12-15: 用户定 1.3 m/s（低于固件上限 2.0，不用改固件）。
+      # 斜向合成 = sqrt(1.3^2 + 1.0^2) = 1.64 m/s（MPPI 没有 max_speed_xy）。
+      vx_max: 1.3
+      vx_min: -0.75
+      vy_max: 1.0
+      wz_max: 0.0          # 固件清零 wz，这里锁死，避免"想去转但转不动"而卡死
+      # 注意：这版 nav2_mppi_controller（1.1.20）没有 ax_max/ay_max/az_max 参数
+      # （我把 libmppi_controller.so 的参数名字面量全列了一遍确认过），
+      # 采样时不限加速度；加速度限幅由下游 velocity_smoother 的 max_accel: 2.0 负责。
+      # 路径处理与优化器
+      prune_distance: 1.7
+      temperature: 0.3
+      gamma: 0.015
+      visualize: false
+      # critics：mode 2 下车头不可控，凡是"要求车头转向 / 对齐路径方向 / 偏好朝前"的都砍掉。
+      #   GoalAngleCritic      到点对齐朝向 —— 做不到，删
+      #   PathAngleCritic      车头沿路径   —— 做不到，删
+      #   PreferForwardCritic  惩罚横移/倒车 —— 会直接废掉全向底盘，删
+      critics: ["ConstraintCritic", "CostCritic", "GoalCritic",
+                "PathAlignCritic", "PathFollowCritic"]
+      ConstraintCritic:
+        cost_power: 1
+        cost_weight: 4.0
+      GoalCritic:
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 1.4
+      PathAlignCritic:
+        cost_power: 1
+        cost_weight: 14.0
+        max_path_occupancy_ratio: 0.07
+        offset_from_furthest: 20
+      PathFollowCritic:
+        cost_power: 1
+        cost_weight: 5.0
+        offset_from_furthest: 5
+        threshold_to_consider: 1.4
+      CostCritic:
+        cost_power: 1
+        # 2026-12-15: 靠近障碍时被压得太慢。cost_weight 3.81 → 2.5，弱化膨胀区惩罚；
+        # 真正的碰撞（critical_cost / collision_cost）保持不变。
+        cost_weight: 2.5
+        critical_cost: 300.0
+        # 必须是 false：局部 costmap 用的是 robot_radius（圆形），没有多边形 footprint。
+        # 开成 true 会直接 configure 报错：
+        #   "Considering footprint in collision checking but no robot footprint provided in the costmap"
+        # 以后如果 local_costmap 改成 footprint 多边形（0.30x0.30 车体），这里再改成 true。
+        consider_footprint: false
+        collision_cost: 1000000.0
+        near_goal_distance: 1.0
+
+    # ---------------- 备胎: DWB（参数原样保留，切回只需改行为树 controller_id） ----------------
+    DWB:
       plugin: "dwb_core::DWBLocalPlanner"
       debug_trajectory_details: true
       min_vel_x: -0.5
       max_vel_x: 1.0
       min_vel_y: -1.0
       max_vel_y: 1.0
-      max_vel_theta: 2.0
+      # mode 2 下底盘方向盘由"跟随云台"接管，wz 被固件清零。
+      # 所以直接告诉 DWB：这个车不会转。它就不会再采样/预测转向轨迹，
+      # 预测和实际执行一致，不会因为"以为能转"而卡死。
+      max_vel_theta: 0.0
       min_speed_xy: 0.0
       max_speed_xy: 1.2
       min_speed_theta: 0.0
@@ -114,7 +203,7 @@ controller_server:
       decel_lim_theta: -3.0
       vx_samples: 15
       vy_samples: 15
-      vtheta_samples: 20
+      vtheta_samples: 1
       sim_time: 1.7
       linear_granularity: 0.05
       angular_granularity: 0.025
@@ -123,77 +212,98 @@ controller_server:
       trans_stopped_velocity: 0.1
       short_circuit_trajectory_evaluation: true
       stateful: true
+      # mode 2 下车头不可控（wz 被清零），所以评分项里凡是"要求车头转向/对齐路径方向"
+      # 的都去掉或压低，只保留"位置对不对、离障碍远不远"这几项。
+      #   RotateToGoal  到点转正 —— 做不到，删
+      #   GoalAlign     到点车头对齐 —— 做不到，删
+      #   PathAlign     按车头方向算偏离 —— 从 32 压到 6，只留一点引导
       critics:
-        - "RotateToGoal"
         - "Oscillation"
         - "BaseObstacle"
-        - "GoalAlign"
         - "PathAlign"
         - "PathDist"
         - "GoalDist"
-      BaseObstacle.scale: 0.02
-      PathAlign.scale: 32.0
+      BaseObstacle.scale: 1.0
+      PathAlign.scale: 16.0
       PathAlign.forward_point_distance: 0.1
-      GoalAlign.scale: 24.0
-      GoalAlign.forward_point_distance: 0.1
       PathDist.scale: 32.0
       GoalDist.scale: 24.0
-      RotateToGoal.scale: 32.0
-      RotateToGoal.slowing_factor: 5.0
+      # 车走得慢（约 0.3 m/s），20 Hz 下每周期只挪 1.5 cm，
+      # 比默认 5 cm 的判定阈值还小，会被误判成"来回震荡"而锁死轨迹。
+      Oscillation.oscillation_reset_dist: 0.12
       RotateToGoal.lookahead_time: -1.0
 
 local_costmap:
   local_costmap:
     ros__parameters:
       use_sim_time: false
-      update_frequency: 10.0     # 雷达只有 10 Hz，再高也没新数据
-      publish_frequency: 10.0    # 原来是 5，提高后可视化/消费方看到的是最新的
+      update_frequency: 20.0     # 雷达 10 Hz；但 nav2 的更新循环会丢拍，
+                                 # 设 20 才能稳定输出 ~10 Hz 的新数据（见 CHANGELOG 2026-12-13）
+      # 更新循环实测约 15 Hz；publish 设 10 会隔一拍才发（发布率被砍半到 7.7），
+      # 设 20 让每个更新周期都能发出去。网格只有 6400 格，序列化开销可忽略。
+      publish_frequency: 20.0
       global_frame: odom
       robot_base_frame: base_link
       rolling_window: true
       width: 6
       height: 6
-      resolution: 0.05
+      # 2026-12-13 提刷新率：0.05 → 0.075。格子 120x120 → 80x80（-55%），
+      # 单线程的代价地图更新因此快很多。代价是障碍定位精度 5cm → 7.5cm，
+      # 对 0.3m 车体 + 0.35m 膨胀半径足够（=4.7 格）。
+      resolution: 0.075
       # 车的真实尺寸（URDF）：车体 0.30 x 0.30，轮外缘约 0.24。
       # 内切 0.15（车体半宽）/ 外接 0.24（轮外缘）。
       # 0.18 是折中：比内切大（不撞），比外接小（窄通道还能过）。
       # 原来漏设，落的默认值 0.1 —— 比车体半宽还小，所以敢贴墙走。
       robot_radius: 0.18
       footprint_padding: 0.01
-      plugins: ["voxel_layer", "inflation_layer"]
+      plugins: ["obstacle_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 3.0
+        # 2026-12-15: 局部膨胀代价衰减加快（3.0 → 5.0），膨胀半径仍是 0.35，
+        # 障碍边缘的致命/内切格不变，只是中远段代价更快降到 0，
+        # 让 MPPI 靠近障碍时不必大幅减速。
+        cost_scaling_factor: 5.0
         inflation_radius: 0.35
-      voxel_layer:
-        plugin: "nav2_costmap_2d::VoxelLayer"
+      # 2026-12-13 收尾：局部代价地图从 VoxelLayer 换成 ObstacleLayer（2D）。
+      #
+      # 原因：voxel 有 z 网格，而 odom 的 z 会漂（FAST-LIO 静止漂移实测
+      # 23 mm / 29 s ≈ 0.8 mm/s）。实测 10 分钟内 odom->base_link 的 z 从
+      # -0.5 漂到 +0.27（另一次漂到 -0.83），传感器原点跑出网格后每帧刷：
+      #   Sensor origin at (x, y, 0.31) is out of map bounds (...) to (...)
+      #   The costmap cannot raytrace for it.
+      # 一次跑到 3692 条，marking 和 raytrace 全废 —— 代价地图要么变空、
+      # 要么旧障碍清不掉（又变回"把自己当障碍"）。
+      #
+      # 输入本来就是单层 LaserScan，不需要 3D：
+      #   * 没有 z 网格 → 永远不会有 out-of-bounds，z 漂移不再影响避障
+      #   * 少掉每帧的体素投影 → 更快（原 80x80x16 = 10.2 万体素）
+      # 以后要上真 3D 避障（多层高度带）再换回 VoxelLayer。
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
         enabled: true
-        publish_voxel_map: false
-        # 关键: odom -> base_link 的 z 是 -0.159（FAST-LIO 的 body_to_base_T 是
-        # 旧车外参），/scan 的点全在 odom 的 -0.159 高度。
-        # 原来 origin_z=0.0 把这些点全丢在网格下面，局部代价地图一直是空的 ——
-        # 车不是"不会避障"，是根本看不见障碍。
-        # 现在覆盖 -0.5 ~ +0.5 m，并留 2 格余量。
-        origin_z: -0.5
-        z_resolution: 0.05
-        z_voxels: 20
+        # ⚠ 2D 层除了每个源的高度过滤，还有一层"层级过滤"，默认 min=0.0。
+        # 我们的扫描平面在 odom 里 z ≈ -0.34（随漂移会到 -0.83 ~ +0.31），
+        # 被这层 0.0 的下界整片过滤掉 —— 表现为"costmap 全 0、一个障碍都没有"。
+        min_obstacle_height: -1.5
         max_obstacle_height: 2.0
-        mark_threshold: 0
+        # 每帧清掉车体足迹：防止自身回波/噪点把脚下标成障碍后卡住。
+        footprint_clearing_enabled: true
         observation_sources: scan
         scan:
           topic: /scan
-          # 必须显式给负值。默认 min_obstacle_height=0.0，
-          # 而 base_link 在 odom 里的 z 是 -0.159，
-          # 激光点变换后全在 0 以下 -> 插入前就被丢弃 -> 代价地图永远空。
-          min_obstacle_height: -1.0
-          max_obstacle_height: 1.5
+          # 2D 层没有网格，只剩这道高度过滤。放宽以吃掉 z 漂移
+          # （实测扫描平面在 odom 的 z 落在 -0.83 ~ +0.31 之间）。
+          min_obstacle_height: -1.5
+          max_obstacle_height: 2.0
           clearing: true
           marking: true
           data_type: "LaserScan"
           raytrace_max_range: 8.0
           raytrace_min_range: 0.0
           obstacle_max_range: 6.0
-          obstacle_min_range: 0.0
+          # 距离 <0.5 m 的点不标记（仍参与清障），挡车体近场回波。
+          obstacle_min_range: 0.5
       always_send_full_costmap: true
 
 global_costmap:
@@ -225,6 +335,8 @@ global_costmap:
           data_type: "LaserScan"
           raytrace_max_range: 12.0
           obstacle_max_range: 10.0
+          # 同局部代价地图：0.5 m 内不标记（只清障）。
+          obstacle_min_range: 0.5
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0
@@ -295,10 +407,12 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: "OPEN_LOOP"
-    max_velocity: [1.2, 1.2, 2.0]
-    min_velocity: [-1.2, -1.2, -2.0]
-    max_accel: [2.0, 2.0, 3.0]
-    max_decel: [-3.0, -3.0, -4.0]   # 原来 -2.0，1 m/s 时要 0.5 秒才停得住
+    # 2026-12-15: MPPI 定 1.3/1.0，这里留余量到 1.4/1.1。
+    max_velocity: [1.4, 1.1, 2.0]
+    min_velocity: [-1.4, -1.1, -2.0]
+    # 加减速同步降到 3.0 / -4.5（1.5 m/s 半秒内能起停）。
+    max_accel: [3.0, 3.0, 3.0]
+    max_decel: [-4.5, -4.5, -4.0]
     odom_topic: /Odometry
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]

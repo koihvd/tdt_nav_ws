@@ -1,24 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  哨兵机器人描述（轻量版）
+  哨兵导航轻量 URDF
 
-  用途: 给 Nav2 / pointcloud_to_laserscan 提供 TF，不追求外观。
-  所有关节位姿都来自 SolidWorks 导出的 urdf（A_底盘装配体.urdf），逐个抠出来的，
-  不是估的。区别只有两处:
-    1. 去掉 1120 个零件网格，换成几个基本几何体（省 65 MB，RViz 也不卡）
-    2. base_link 保持为根 —— FAST-LIO 直接发 odom -> base_link，
-       如果这里加 base_footprint 当父节点，base_link 就会有两个父，TF 树会炸
+  TF 链:
+    odom -> base_link -> gimbal_yaw_link -> laser_link
+    base_link -> wheel_1_link ... wheel_4_link
 
-  坐标约定: X 前, Y 左, Z 上。
-  base_link 原点在四轮轴心略上方，离地约 84 mm。
+  odom -> base_link 和 base_link -> gimbal_yaw_link 由 gimbal_tf_adapter 动态发布，
+  robot_state_publisher 只负责固定关节和轮组关节的静态描述。
 
-  需要精确外观时用原始导出件:
-  D:\Personal\Desktop\文件\rm哨兵\A-底盘装配体_urdf\
+  坐标约定: X 前、Y 左、Z 上。
+  轮组与 MID360 坐标来自最新 CAD 导出件:
+  D:\Personal\Desktop\文件\rm哨兵\A-650C72O157TUC-RESISTOR_urdf
 -->
 <robot name="sentinel">
 
   <!-- ==================== 车体 ==================== -->
-  <!-- 外形为近似值（四轮外廓 0.307 x 0.307），仅用于显示和碰撞粗判 -->
   <link name="base_link">
     <inertial>
       <origin xyz="0 0 0.06" rpy="0 0 0"/>
@@ -44,9 +41,42 @@
     </collision>
   </link>
 
+  <!-- ==================== 云台偏航轴 ==================== -->
+  <link name="gimbal_yaw_link">
+    <inertial>
+      <origin xyz="0 0 0.08" rpy="0 0 0"/>
+      <mass value="0.50"/>
+      <inertia ixx="0.0015" ixy="0" ixz="0"
+               iyy="0.0015" iyz="0"
+               izz="0.0020"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.08" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.045" length="0.16"/>
+      </geometry>
+      <material name="gimbal_dark">
+        <color rgba="0.20 0.22 0.24 1.0"/>
+      </material>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0.08" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.045" length="0.16"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <joint name="gimbal_yaw_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="gimbal_yaw_link"/>
+    <origin xyz="0 0 0.0011" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <limit effort="1000" velocity="50"/>
+  </joint>
+
   <!-- ==================== MID360 ==================== -->
-  <!-- laser_link 原点 = MID360 光学中心。与车身同向: x 前 / y 左 / z 上。
-       FAST-LIO 的 body_to_base_T 和这里必须来自同一次实测。 -->
+  <!-- laser_link 原点 = MID360 光学中心，坐标来自最新 CAD。 -->
   <link name="laser_link">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -73,15 +103,16 @@
   </link>
 
   <joint name="laser_joint" type="fixed">
-    <parent link="base_link"/>
+    <parent link="gimbal_yaw_link"/>
     <child link="laser_link"/>
-    <origin xyz="0.18219107823 0 0.0479171" rpy="0 0 0"/>
+    <!-- MID360 是倒着装的（透光罩朝下），所以 laser_link 相对云台绕 X 转 180°。
+         之前这里写 rpy="0 0 0"，等于假设正装，TF 是错的（差 180°）。
+         如果哪天发现车往前推、/Odometry 的 twist.linear.x 是负的，
+         说明雷达的 x 轴朝后，把这里的 yaw 改成 pi（rpy="3.14159265 0 3.14159265"）。 -->
+    <origin xyz="0 -0.048785451649317 0.409451449682230" rpy="3.14159265 0 0"/>
   </joint>
 
   <!-- ==================== 四个全向轮 ==================== -->
-  <!-- X 型 45 度排布。轮半径按外廓取 0.072；
-       固件里里程计用的是 63 mm 滚动半径，两者差 14%，实测时以固件为准。 -->
-
   <link name="wheel_1_link">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -98,13 +129,11 @@
       <geometry><cylinder radius="0.072" length="0.058"/></geometry>
     </collision>
   </link>
-  <joint name="wheel_1_joint" type="continuous">
+  <joint name="wheel_1_joint" type="fixed">
     <parent link="base_link"/>
     <child link="wheel_1_link"/>
-    <origin xyz="0.15298005179709456 -0.15350596665480515 -0.012174715984734644"
-            rpy="-1.5707963267948957 1.0130785099705806E-15 -2.3561944901924106"/>
-    <axis xyz="0 0 -1"/>
-    <limit effort="1000" velocity="50"/>
+    <origin xyz="0.15845571381981588 -0.15704149825695796 -0.041074715984735194"
+            rpy="1.5707963267948997 0 0.78539816339744162"/>
   </joint>
 
   <link name="wheel_2_link">
@@ -123,13 +152,11 @@
       <geometry><cylinder radius="0.072" length="0.058"/></geometry>
     </collision>
   </link>
-  <joint name="wheel_2_joint" type="continuous">
+  <joint name="wheel_2_joint" type="fixed">
     <parent link="base_link"/>
     <child link="wheel_2_link"/>
-    <origin xyz="0.15227294501591399 0.15421307343599666 -0.012174715984734685"
-            rpy="-1.5707963267948957 -8.604228440844973E-16 -0.78539816339745172"/>
-    <axis xyz="0 0 1"/>
-    <limit effort="1000" velocity="50"/>
+    <origin xyz="0.15774860703862587 0.15774860964568682 -0.041074715984735138"
+            rpy="-1.5707963267948992 0 -0.78539816339751012"/>
   </joint>
 
   <link name="wheel_3_link">
@@ -148,13 +175,11 @@
       <geometry><cylinder radius="0.072" length="0.058"/></geometry>
     </collision>
   </link>
-  <joint name="wheel_3_joint" type="continuous">
+  <joint name="wheel_3_joint" type="fixed">
     <parent link="base_link"/>
     <child link="wheel_3_link"/>
-    <origin xyz="-0.15403188151249134 0.15350596665480629 -0.012174715984734644"
-            rpy="1.5707963267948961 0 -2.3561944901924177"/>
-    <axis xyz="0 0 1"/>
-    <limit effort="1000" velocity="50"/>
+    <origin xyz="-0.15845571442641471 0.1570415028645053 -0.041074715984733598"
+            rpy="-1.5707963267948921 0 0.78539816339744883"/>
   </joint>
 
   <link name="wheel_4_link">
@@ -173,13 +198,11 @@
       <geometry><cylinder radius="0.072" length="0.058"/></geometry>
     </collision>
   </link>
-  <joint name="wheel_4_joint" type="continuous">
+  <joint name="wheel_4_joint" type="fixed">
     <parent link="base_link"/>
     <child link="wheel_4_link"/>
-    <origin xyz="-0.15332477473131195 -0.15421307343599422 -0.012174715984734685"
-            rpy="1.5707963267948961 4.0245584642661397E-16 -0.78539816339745894"/>
-    <axis xyz="0 0 1"/>
-    <limit effort="1000" velocity="50"/>
+    <origin xyz="-0.15774860764522342 -0.15774860503813831 -0.04107471598473357"
+            rpy="1.5707963267948926 0 -0.78539816339751733"/>
   </joint>
 
 </robot>

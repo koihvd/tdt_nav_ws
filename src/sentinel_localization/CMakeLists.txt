@@ -50,6 +50,32 @@ install(PROGRAMS scripts/activate_nav.sh
   DESTINATION lib/${PROJECT_NAME}
   RENAME activate_nav
 )
+install(PROGRAMS scripts/scan_restamper.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME scan_restamper
+)
+install(PROGRAMS scripts/map_build.sh
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME map_build
+)
+
+# 重定位前的静止自检（判据见 README 第十二节）
+install(PROGRAMS scripts/check_still.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME check_still
+)
+
+# 定位漂移守护：检测到飘就自动重定位（见 README 第十三节）
+install(PROGRAMS scripts/loc_watch.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME loc_watch
+)
+
+# 启动导航后的安全开小陀螺：定位稳定才切 mode 1，发散自动退回
+install(PROGRAMS scripts/spin_guard.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME spin_guard
+)
 
 install(DIRECTORY launch config rviz behavior_trees
   DESTINATION share/${PROJECT_NAME}

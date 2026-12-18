@@ -16,6 +16,7 @@ constexpr uint8_t kSof = 0xA5;
 constexpr uint16_t kCmdAim = 0x0001;       // 上位机 -> MCU: 自瞄 (2 floats)
 constexpr uint16_t kCmdFeedback = 0x0002;  // MCU -> 上位机: 姿态+底盘速度 (6 floats)
 constexpr uint16_t kCmdChassis = 0x0003;   // 上位机 -> MCU: 底盘速度 (3 floats)
+constexpr uint16_t kCmdGimbal = 0x0004;    // MCU -> 上位机: 云台相对底盘角度 (1 float, flags bit0 有效)
 constexpr size_t kOffsetByte = 8;          // 帧头4 + cmd_id2 + flags2
 constexpr uint16_t kMaxDataLen = 66;
 

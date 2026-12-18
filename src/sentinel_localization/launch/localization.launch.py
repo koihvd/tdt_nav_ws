@@ -5,7 +5,8 @@
   两个都开会打架，所以千万别同时起。
 
 链路:
-  MID360 → FAST-LIO → /cloud_registered(odom->base_link)
+  MID360 -> FAST-LIO -> /Odometry_gimbal(odom->gimbal_yaw_link)
+                  gimbal_tf_adapter -> /Odometry(odom->base_link)
                              │
                              └→ pointcloud_to_laserscan → /scan
                                                             │
@@ -41,6 +42,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     this_share = get_package_share_directory("sentinel_localization")
     desc_share = get_package_share_directory("sentinel_description")
+    bridge_share = get_package_share_directory("sentinel_bridge")
     livox_share = get_package_share_directory("livox_ros_driver2")
     fastlio_share = get_package_share_directory("fast_lio")
 
@@ -57,6 +59,8 @@ def generate_launch_description():
     init_x = LaunchConfiguration("init_x")
     init_y = LaunchConfiguration("init_y")
     init_yaw = LaunchConfiguration("init_yaw")
+    start_base = LaunchConfiguration("start_base")
+    device = LaunchConfiguration("device")
 
     args = [
         DeclareLaunchArgument(
@@ -75,7 +79,20 @@ def generate_launch_description():
         DeclareLaunchArgument("init_x", default_value="0.0"),
         DeclareLaunchArgument("init_y", default_value="0.0"),
         DeclareLaunchArgument("init_yaw", default_value="0.0"),
+        DeclareLaunchArgument(
+            "start_base", default_value="true",
+            description="是否一起启动底盘桥和云台 TF 适配器"),
+        DeclareLaunchArgument(
+            "device", default_value="/dev/ttyACM0",
+            description="STM32 的 USB CDC 设备节点"),
     ]
+
+    base_stack = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bridge_share, "launch", "base.launch.py")),
+        launch_arguments={"device": device}.items(),
+        condition=IfCondition(start_base),
+    )
 
     description = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -94,6 +111,14 @@ def generate_launch_description():
             "xfer_format": 1,
             "multi_topic": 0,
             "data_src": 0,
+            # 2026-12-13 实测：**不要设成 20**。
+            # 虽然代价地图能从 8.4 提到 12.8 Hz，但 FAST-LIO 会发散：
+            #   odom->base_link 的 z 从 -0.5 漂到 +2.35（随后 +5.48），
+            #   扫描点整体移出 costmap 的 z 窗口 → 局部代价地图变空，
+            #   locate 给出 8 个并列 1.000 的假解。
+            # 原因：驱动把 10 Hz 的一帧拆成两条消息后，每条消息的
+            # point offset_time 与 IMU 时间轴对不上，FAST-LIO 的去畸变/同步失效。
+            # MID360 硬件帧率本来就是 10 Hz，保持 10.0 与它对齐。
             "publish_freq": 10.0,
             "output_data_type": 0,
             "frame_id": "laser_link",
@@ -123,24 +148,47 @@ def generate_launch_description():
         output="screen",
         remappings=[
             ("cloud_in", "/cloud_registered"),
-            ("scan", "/scan"),
+            ("scan", "/scan_raw"),
         ],
         parameters=[{
             "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
             "target_frame": "base_link",
-            "transform_tolerance": 0.1,
+            "transform_tolerance": 2.0,
             # 高度带。min 不能太低否则车一倾斜就把地面切进来；
             # 0.05 能覆盖离地 5cm 以上的障碍（矮桩、台阶、人的脚踝）。
-            "min_height": 0.05,
+            # 20 mm（相对 base_link，离地约 10 cm），和建图那份保持一致。
+            # 比原来的 50 mm 低，能多收到低矮障碍；再低会吃进地面和轮子。
+            "min_height": 0.02,
             "max_height": 0.55,
             "angle_min": -3.14159,
             "angle_max": 3.14159,
             "angle_increment": 0.0087,
             "scan_time": 0.1,
-            "range_min": 0.15,
+            "range_min": 0.30,
             "range_max": 12.0,
             "use_inf": True,
             "inf_epsilon": 1.0,
+        }],
+    )
+
+    scan_restamper = Node(
+        package="sentinel_localization",
+        executable="scan_restamper",
+        name="scan_restamper",
+        output="screen",
+        remappings=[
+            ("scan_in", "/scan_raw"),
+            ("scan_out", "/scan"),
+        ],
+        parameters=[{
+            "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
+            # 车身自击屏蔽：实测 +33°~+58°、r≈0.39~0.41 m 有 100 多条固定回波
+            # （车里支撑雷达的立柱）。不清掉的话代价地图会把车所在格标成致命，
+            # 规划会报 "Starting point in lethal space" 直接拒绝。
+            "mask_enabled": True,
+            "mask_deg_min": 30.0,
+            "mask_deg_max": 62.0,
+            "mask_max_range": 0.6,
         }],
     )
 
@@ -211,6 +259,6 @@ def generate_launch_description():
 
     return LaunchDescription(
         args + [
-            description, livox_driver, fast_lio, scan_converter,
-            map_server, amcl, lifecycle, loc_guard, rviz_node,
+            base_stack, description, livox_driver, fast_lio, scan_converter,
+            scan_restamper, map_server, amcl, lifecycle, loc_guard, rviz_node,
         ])

@@ -1,0 +1,37 @@
+gimbal_tf_adapter:
+  ros__parameters:
+    # FAST-LIO 输出云台位姿，适配器负责换算成底盘位姿。
+    odom_topic: "/Odometry_gimbal"
+    output_odom_topic: "/Odometry"
+    state_topic: "/chassis/state"
+
+    world_frame: "odom"
+    base_frame: "base_link"
+    gimbal_frame: "gimbal_yaw_link"
+
+    # 最新 URDF: base_link -> gimbal_yaw_link 的 z 平移。
+    gimbal_z_offset: 0.0011
+
+    # /chassis/state 里的云台角超时。超时后不发布新的 odom -> base_link。
+    gimbal_timeout: 0.25
+
+    # TF 时间戳相对 /Odometry 前置的时间。
+    # /scan 用接收时刻打戳，和 TF 打戳几乎同时；TF 落后几毫秒就会被代价地图
+    # 的 message filter 判成 extrapolation 而丢掉整帧扫描。领先 0.15 s
+    # 覆盖 10 Hz 的一个发布周期，扫描时刻就永远落在 TF 历史窗口内。
+    # TF 时间戳来源:
+    #   now    导航用（默认）。用接收时刻，和 /scan 的接收时刻打戳对齐。
+    #   input  建图用。沿用 FAST-LIO 的雷达时间戳，位姿和 /scan 指向同一物理时刻；
+    #          建图 launch 会自动传 input，不用手改这里。
+    stamp_mode: "now"
+
+    # MID360 是倒着装的（透光罩朝下），FAST-LIO 输出的 roll 会接近 180°。
+    # 适配器会把 roll/pitch 投影掉，只保留平面 yaw 给 base_link。
+    # 这里只是声明期望的装法：实际不符会在启动时 WARN，方便换车/换装法时发现。
+    expect_inverted_mount: true
+
+    # 下位机的"前进方向"跟着云台走，所以 base_link 直接等于云台系：
+    # true  = 不减云台相对角，base_link 姿态就是云台姿态（默认）
+    # false = 老方案，云台是云台、车身是车身，输出前减掉 theta
+    gimbal_is_base: true
+    tf_lead_time: 0.15

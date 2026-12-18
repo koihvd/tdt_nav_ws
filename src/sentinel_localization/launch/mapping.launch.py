@@ -1,7 +1,8 @@
 """建图模式（带 RViz）。
 
 链路:
-  MID360 → FAST-LIO → /cloud_registered(+ /Odometry: odom->base_link)
+  MID360 -> FAST-LIO -> /cloud_registered
+                  gimbal_tf_adapter -> /Odometry(odom->base_link)
                              │
                              └→ pointcloud_to_laserscan → /scan
                                                             │
@@ -23,7 +24,9 @@
   ros2 run nav2_map_server map_saver_cli -f /home/cat/maps/field
 
 注意:
-  建图不需要底盘能动。FAST-LIO 只吃雷达和 IMU，推着车走一样能建。
+  建图时 FAST-LIO 仍然只吃雷达和 IMU，车可以推着走；
+  但本 launch 会启动底盘桥和云台 TF 适配器，下位机必须持续上报有效的
+  0x0004 云台相对角，否则 odom -> base_link 不会更新。
 """
 
 import os
@@ -41,6 +44,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     this_share = get_package_share_directory("sentinel_localization")
     desc_share = get_package_share_directory("sentinel_description")
+    bridge_share = get_package_share_directory("sentinel_bridge")
     livox_share = get_package_share_directory("livox_ros_driver2")
     fastlio_share = get_package_share_directory("fast_lio")
 
@@ -52,6 +56,8 @@ def generate_launch_description():
     driver = LaunchConfiguration("driver")
     with_rviz = LaunchConfiguration("with_rviz")
     map_en = LaunchConfiguration("map_en")
+    start_base = LaunchConfiguration("start_base")
+    device = LaunchConfiguration("device")
 
     args = [
         DeclareLaunchArgument("use_sim_time", default_value="false"),
@@ -64,7 +70,22 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "map_en", default_value="true",
             description="FAST-LIO 是否累积并发布全量地图点云 /Laser_map"),
+        DeclareLaunchArgument(
+            "start_base", default_value="true",
+            description="是否一起启动底盘桥和云台 TF 适配器"),
+        DeclareLaunchArgument(
+            "device", default_value="/dev/ttyACM0",
+            description="STM32 的 USB CDC 设备节点"),
     ]
+
+    base_stack = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(bridge_share, "launch", "base.launch.py")),
+        # 建图链路里 /scan 沿用点云原始的雷达时间戳，TF 必须同源，
+        # 否则每帧扫描配到 1 s 之前的位姿，图会沿运动方向糊掉。
+        launch_arguments={"device": device, "stamp_mode": "input"}.items(),
+        condition=IfCondition(start_base),
+    )
 
     description = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -117,8 +138,13 @@ def generate_launch_description():
             "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
             "target_frame": "base_link",
             "transform_tolerance": 0.1,
-            "min_height": 0.05,
-            "max_height": 0.40,
+            # 20 mm（相对 base_link，离地约 10 cm）。比原来的 50 mm 低，
+            # 能多收到一些低矮障碍；再低就会吃进地面和轮子的点。
+            "min_height": 0.02,
+            # 雷达光学中心在 base_link 上方 0.4095 m。这里原来写 0.40，
+            # 正好把水平那一圈切掉，建图时 /scan 只剩 30~50 条（导航那份
+            # localization.launch.py 一直是 0.55，扫出来 100+ 条）。
+            "max_height": 0.55,
             "angle_min": -3.14159,
             "angle_max": 3.14159,
             "angle_increment": 0.0087,
@@ -152,4 +178,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription(
-        args + [description, livox_driver, fast_lio, scan_converter, slam, rviz_node])
+        args + [
+            base_stack, description, livox_driver, fast_lio, scan_converter,
+            slam, rviz_node,
+        ])

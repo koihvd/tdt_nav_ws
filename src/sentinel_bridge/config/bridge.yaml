@@ -21,10 +21,22 @@ chassis_bridge:
     # 想在台架上先测通信、确认不飞车，就设 false 再手动调 /base/enable。
     auto_enable: true
 
-    # 限幅，与固件的 ROS_CHASSIS_MAX_* 保持一致
-    max_vx: 2.0
+    # 限幅，与固件的 ROS_CHASSIS_MAX_* 保持一致。
+    # 2026-12-15: 导航速度翻倍到 2.4 → vx 上限必须跟着放，否则 shell 会被
+    # bridge 在这一层钳在 2.0（固件若还有更低的 ROS_CHASSIS_MAX_VX，
+    # 实际还会再被固件钳一次，需要同步改固件）。
+    max_vx: 2.6
     max_vy: 2.0
     max_wz: 4.0
+
+    # 恒速巡航（2026-12-15）：导航时（/cmd_vel 非零）把速度大小固定为 cruise_speed，
+    # 只保留方向。障碍物附近、路径拐弯处的减速会被抹平 → 恒速。
+    #   cruise_deadband：控制器给出的平移速度低于它就当作停车（到点/停住的自然收尾）。
+    # 在线可调：ros2 param set /chassis_bridge cruise_speed 1.2
+    cruise_enabled: true
+    # 2026-12-15: 用户定 1.3 m/s。
+    cruise_speed: 1.3
+    cruise_deadband: 0.08
 
     # 轴向符号。同时作用于下发指令和上报速度，保证 ROS 侧收发一致。
     # 实测哪个轴反了，就把对应的改成 -1.0，不用改固件。
@@ -34,5 +46,45 @@ chassis_bridge:
     sign_vx: 1.0
     sign_vy: -1.0
     sign_wz: 1.0
+
+    # 下位机固件的"前进方向"跟着云台走：它收到的 vx/vy 就是云台/雷达系，
+    # 内部自己按 offset_angle 投影到车体系。所以这边 base_link 直接定义成云台系，
+    # true = 不做任何旋转（默认），也不需要 0x0004 有效才肯动。
+    # 只有下位机改成"前进跟车头"时才设 false。
+    gimbal_is_base: true
+
+    # 0x0003 的 flags bits[1:0]，对应固件的 Ros_Chassis_Mode_e:
+    #   0 = 正常导航（用 Nav2 下发的 wz）
+    #   1 = 导航小陀螺（下位机自控旋转 + 按平移速度动态降速，wz 被忽略）
+    #   2 = 底盘跟随云台（下位机把车头自动对齐云台，wz 被清零） ← 当前（启动用）
+    # 注意 1/2 模式下 Nav2 的转向指令不生效，车只能平移。
+    # 2026-12-15: 用户确认小陀螺是 mode 1。启动时由 spin_guard 先切 2 定位、
+    # 稳定后再在线切 1（见 navigation.launch.py 的 auto_spin）。
+    # 注意：这里必须写 2，不能写 1 —— 实测启动时就是 mode 1 的话，底盘从
+    # 一上电就自旋，FAST-LIO 初始化阶段 odom 直接发散（|v| 3.9 m/s），
+    # spin_guard 只能报"车没静止"退出。由 spin_guard 在定位稳定后切 1。
+    ros_chassis_mode: 2
+
+    # mode 2 下固件把 wz 清零，Nav2 转不了车。打开这个开关后，桥会把
+    # /cmd_vel 的 wz 换算成 0x0001 云台相对转角指令，靠"云台转 → 底盘跟随"
+    # 来转车。注意底盘跟随是非线性慢环（wz = -1.5*offset²），转起来会滞后。
+    gimbal_steer: true
+
+    # 云台转角指令的倍率。稳态下底盘转速 ≈ gain × wz，
+    # 云台领先角 ≈ sqrt(gain × wz / 1.5)（gain 越大转得越快，但云台-车体朝向差越大）。
+    # 1.0 = 原速；2.0 大约快一倍，云台领先角约 ×1.4；3.0 再快，但 57° 以上的偏差
+    # 会让 Nav2 看到的方向和车体实际朝向差太多，路径跟踪会画圈。
+    gimbal_steer_gain: 1.0
+
+    # 0x0004 云台相对角超时。超时后本节点发零速度，绝不按 0 度继续跑。
+    gimbal_timeout: 0.25
+
+    # 云台角正方向修正。实车若云台逆时针转、角度却变小，就改成 -1.0。
+    gimbal_yaw_sign: 1.0
+
+    # 由 0x0004 相邻两帧差分得到云台角速度，用于把 FAST-LIO 的云台 twist 换回底盘 twist。
+    # 0x0004 建议至少 50 Hz；角速度先限幅再一阶低通，alpha 越小越平滑但延迟越大。
+    gimbal_yaw_rate_max: 20.0
+    gimbal_yaw_rate_filter_alpha: 0.35
 
     state_topic: "/chassis/state"

@@ -12,7 +12,7 @@
 
 用法:
   ros2 run sentinel_localization goal_gui
-  ros2 run sentinel_localization goal_gui --ros-args -p map:=/home/cat/maps/field_v2.yaml
+  ros2 run sentinel_localization goal_gui --ros-args -p map:=/home/cat/maps/field_v3.yaml
 
 操作:
   左键点地图      追加一个航点（红圈带编号）
@@ -103,10 +103,11 @@ class RosBridge(Node):
     def __init__(self):
         super().__init__('goal_gui')
         self.map_yaml = self.declare_parameter(
-            'map', '/home/cat/maps/field.yaml').value
+            'map', '/home/cat/maps/field_v3.yaml').value
 
         self.pose = None            # map 系 (x,y,yaw)
         self.odom = None            # odom 系
+        self.map_to_odom = None     # 最近一次 AMCL 更新时的 map->odom (x,y,yaw)
         self.costmap = None
         self.path = []
         self.status = None
@@ -143,6 +144,16 @@ class RosBridge(Node):
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
+        # 冻结这一帧的 map->odom：AMCL 只在移动 0.25 m / 转 0.2 rad 时才发
+        # amcl_pose，冻结后用 10 Hz 的 /Odometry 外推，车身箭头才平滑。
+        o = self.odom
+        if o is not None:
+            dx, dy, dyaw = o
+            c, s = math.cos(yaw - dyaw), math.sin(yaw - dyaw)
+            self.map_to_odom = (
+                msg.pose.pose.position.x - (c * dx - s * dy),
+                msg.pose.pose.position.y - (s * dx + c * dy),
+                yaw - dyaw)
         self.dirty = True
 
     def _on_odom(self, msg):
@@ -150,6 +161,7 @@ class RosBridge(Node):
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                          1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         self.odom = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw)
+        self.dirty = True
 
     def _on_costmap(self, msg):
         self.costmap = msg
@@ -430,7 +442,9 @@ class App:
     # ---- 定时刷新 ----
     def tick(self):
         ros = self.ros
-        if ros.dirty and time.time() - self._last_draw > 0.3:
+        # 重画节流：原来 0.3 s（≈3 Hz）+ tick 100 ms 检查，车身和动态障碍看着很卡。
+        # 现在 0.1 s（10 Hz）+ tick 50 ms，与 /Odometry、/local_costmap 的节奏对齐。
+        if ros.dirty and time.time() - self._last_draw > 0.1:
             ros.dirty = False
             self._last_draw = time.time()
             self.redraw()
@@ -451,13 +465,18 @@ class App:
                 STATE_TEXT.get(ros.status.state, '?'), ros.status.score))
         self.status.config(text='   '.join(bits))
 
-        self.root.after(100, self.tick)
+        self.root.after(50, self.tick)
 
     # ---- 绘制 ----
     def odom_to_map(self, x, y):
         ros = self.ros
         if ros.pose is None or ros.odom is None:
             return None
+        # 有冻结的 map->odom 就用它：动态障碍和车身用同一个变换，跟着车身平滑移动。
+        if getattr(ros, 'map_to_odom', None) is not None:
+            tx, ty, tyaw = ros.map_to_odom
+            c, s = math.cos(tyaw), math.sin(tyaw)
+            return tx + c * x - s * y, ty + s * x + c * y
         mx, my, myaw = ros.pose
         ox, oy, oyaw = ros.odom
         dx, dy = x - ox, y - oy
@@ -466,6 +485,22 @@ class App:
         ly = -so * dx + co * dy
         cm, sm = math.cos(myaw), math.sin(myaw)
         return mx + cm * lx - sm * ly, my + sm * lx + cm * ly
+
+    def display_pose(self):
+        """车身的显示位姿：用 10 Hz 的 odom 在冻结的 map->odom 上外推。
+
+        直接画 /amcl_pose 的话，AMCL 要移动 0.25 m / 转 0.2 rad 才更新一次，
+        慢速行驶时箭头会一格一格跳。位置和朝向仍然由 AMCL 决定。
+        """
+        ros = self.ros
+        if ros.pose is None:
+            return None
+        if ros.odom is None or getattr(ros, 'map_to_odom', None) is None:
+            return ros.pose
+        tx, ty, tyaw = ros.map_to_odom
+        ox, oy, oyaw = ros.odom
+        c, s = math.cos(tyaw), math.sin(tyaw)
+        return (tx + c * ox - s * oy, ty + s * ox + c * oy, tyaw + oyaw)
 
     def draw_obstacles(self):
         ros = self.ros
@@ -487,7 +522,10 @@ class App:
                     i += 1
                     continue
                 start = i
+                hit_hard = False
                 while i < w and d[base + i] >= 99:
+                    if d[base + i] >= 100:
+                        hit_hard = True
                     i += 1
                 p0 = self.odom_to_map(ox + start * res, oy + (j + 0.5) * res)
                 p1 = self.odom_to_map(ox + (i - 1) * res, oy + (j + 0.5) * res)
@@ -496,7 +534,7 @@ class App:
                 a = self.w2c(*p0)
                 b = self.w2c(*p1)
                 self.canvas.create_line(a[0], a[1], b[0], b[1],
-                                        fill='#ff8800', width=cw, tags='dyn')
+                                        fill='#ff3300' if hit_hard else '#ffb877', width=cw, tags='dyn')
 
     def draw_waypoints(self):
         ros = self.ros
@@ -536,8 +574,9 @@ class App:
 
         self.draw_waypoints()
 
-        if ros.pose:
-            x, y, yaw = ros.pose
+        pose = self.display_pose()
+        if pose:
+            x, y, yaw = pose
             cx, cy = self.w2c(x, y)
             L = 14
             a1, a2 = yaw + 2.6, yaw - 2.6

@@ -5,6 +5,11 @@
 - **【宿主】** 在 MobaXterm 的 `lubancat (cat)` 标签里，用户必须是 `cat`
 - **【容器】** 先执行 `bash ~/sentry_shell.sh` 进去，ROS 环境已自动加载
 
+> **宿主机上可以直接跑 `map_build` / `goal_gui` / `locate`。**
+> 这三个在 `/usr/local/bin` 里有包装脚本（`/usr/local/bin/sentry`），会自动
+> `docker exec` 进容器并 source 好环境，所以不用先 `sentry_shell.sh`。
+> 其它 `ros2 ...` 命令还是得进容器，否则会报 `ros2: 未找到命令`。
+
 ---
 
 ## 0. 进容器
@@ -46,11 +51,11 @@ sudo ip link set eth0 up
 
 ## 2. 启动
 
-### 2.1 只测底盘
+### 2.1 只测底盘和动态 TF
 
 ```bash
 # 【容器】
-ros2 launch sentinel_bridge bridge.launch.py
+ros2 launch sentinel_bridge base.launch.py
 ```
 
 ### 2.2 键盘遥控（另开一个终端）
@@ -69,12 +74,39 @@ w/s 前进后退   a/d 左右平移   q/e 左右转
 
 ### 2.3 建图
 
+推荐用一条龙脚本：
+
+```bash
+# 【容器】起建图（会先查网卡/链路/串口/云台角/扫描数据）
+ros2 run sentinel_localization map_build start
+
+# 推着车走完之后
+ros2 run sentinel_localization map_build save field_v2
+ros2 run sentinel_localization map_build verify field_v2
+
+# 停
+ros2 run sentinel_localization map_build stop
+```
+
+| 子命令 | 说明 |
+|---|---|
+| `start [--rviz]` | 起建图。`--rviz` 需要 X11 转发 |
+| `status` | launch 在不在、关键话题有没有、云台角有效不 |
+| `save [名字]` | 存到 `/home/cat/maps/<名字>`，默认 `field_v2`，存完自动算占据率 |
+| `verify [名字]` | 用 `locate` 验收（目标：第一名 ≥0.95 且领先 ≥0.2） |
+| `stop` | 停建图并清掉孤儿进程 |
+
+手动只起 launch（老办法）：
+
 ```bash
 # 【容器】
 ros2 launch sentinel_localization mapping.launch.py driver:=true
 ```
 
 带 RViz：`... driver:=true`（默认就带，`with_rviz:=false` 可关）
+
+> 建图时 `gimbal_tf_adapter` 会用 `stamp_mode:=input`，让 TF 和 `/scan` 都用雷达时间戳。
+> 这是建图 launch 自动传的，不要手改成 `now`，否则图会沿运动方向糊掉。
 
 ### 2.4 定位 + 导航（日常用这个）
 
@@ -84,6 +116,8 @@ ros2 launch sentinel_localization navigation.launch.py driver:=true show_rviz:=f
 ```
 
 启动约 50 秒。会自动跑一次 `activate_nav` 兜底。
+
+`navigation` / `localization` / `mapping` 默认会一起启动底盘桥和云台 TF 适配器。不要再手动起一份；需要分开调试时传 `start_base:=false`。
 
 ### 2.5 只定位，不启 Nav2
 
@@ -111,6 +145,8 @@ ros2 launch sentinel_localization navigation.launch.py \
 | `map` | `/home/cat/maps/field.yaml` | 地图路径 |
 | `start_lio` | `true` | FAST-LIO 是否一起启 |
 | `init_x/init_y/init_yaw` | `0` | 初始位姿 |
+| `start_base` | `true` | 是否一起启动底盘桥和云台 TF 适配器 |
+| `device` | `/dev/ttyACM0` | STM32 串口设备 |
 
 ---
 
@@ -221,9 +257,13 @@ ros2 topic echo /chassis/state --once
 # 只看关键三项
 ros2 topic echo /chassis/state --once --field ros_ctrl_active
 ros2 topic echo /chassis/state --once --field rx_frames
+
+# 云台相对角必须持续有效，否则底盘桥会强制零速
+ros2 topic echo /chassis/state --once --field gimbal_rel_yaw
+ros2 topic echo /chassis/state --once --field gimbal_rel_yaw_valid
 ```
 
-必须看到 `ros_ctrl_active: true` 才会接受 ROS 指令。
+必须看到 `ros_ctrl_active: true` 才会接受 ROS 指令；同时 `gimbal_rel_yaw_valid` 必须为 `true`，下位机要持续发送 `0x0004`。
 
 ### 4.3 数据流
 
@@ -233,7 +273,8 @@ ros2 topic hz /livox/lidar         # 10 Hz
 ros2 topic hz /livox/imu           # 200 Hz
 ros2 topic hz /cloud_registered    # 10 Hz
 ros2 topic hz /scan                # 10 Hz
-ros2 topic hz /Odometry            # 10 Hz
+ros2 topic hz /Odometry_gimbal     # 10 Hz，FAST-LIO 云台位姿
+ros2 topic hz /Odometry            # 10 Hz，适配器输出的底盘位姿
 ros2 topic hz /chassis/state       # 200 Hz
 ros2 topic hz /cmd_vel             # 20 Hz（有目标时）
 ```
@@ -243,7 +284,8 @@ ros2 topic hz /cmd_vel             # 20 Hz（有目标时）
 ```bash
 # 【容器】
 ros2 run tf2_ros tf2_echo map base_link
-ros2 run tf2_ros tf2_echo base_link laser_link      # 应该是 (0.182, 0, 0.048)
+ros2 run tf2_ros tf2_echo base_link gimbal_yaw_link  # z=0.0011，航向随云台变化
+ros2 run tf2_ros tf2_echo gimbal_yaw_link laser_link # (0, -0.0488, 0.4095)
 ```
 
 ### 4.5 代价地图
